@@ -39,7 +39,18 @@
     if ([value hasPrefix:@"dirty:"]) {
         _dirty = [value isEqualToString:@"dirty:yes"];
         [_studioWindow setDocumentEdited:_dirty];
-        reply(@"ok", nil); return;
+        reply(@"ok", nil);
+        // The first state update arrives after React mounts the bundled editor.
+        const char *probe = getenv("AUREYX_LAUNCH_CHECK");
+        if (probe && !strcmp(probe, "1")) {
+            [_editor evaluateJavaScript:@"document.querySelectorAll('.clip').length === 38 && !!document.querySelector('.play')"
+                       completionHandler:^(id ready, NSError *error) {
+                if (error || ![ready boolValue]) exit(1);
+                puts("Aureyx editor ready");
+                exit(0);
+            }];
+        }
+        return;
     }
     if ([value hasPrefix:@"save:"]) {
         [self discardTemporary];

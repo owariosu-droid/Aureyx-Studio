@@ -10,6 +10,10 @@ typedef struct {NSPoint origin;NSSize size;} NSRect;
 #define NSMakeRect(x,y,w,h) ((NSRect){{x,y},{w,h}})
 enum { NSApplicationActivationPolicyRegular=0, NSModalResponseOK=1, NSAlertSecondButtonReturn=1001, NSTerminateCancel=0, NSTerminateNow=1, NSBackingStoreBuffered=2 };
 @class NSString, NSArray, NSNotification, NSAppearance, NSMenu;
+@class NSError;
+@interface NSNumber : NSObject
+- (BOOL)boolValue;
+@end
 @protocol NSApplicationDelegate @end
 @protocol NSWindowDelegate @end
 @protocol WKUIDelegate @end
