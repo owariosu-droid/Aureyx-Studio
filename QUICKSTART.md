@@ -7,7 +7,7 @@
 Download **Aureyx-Studio-macOS.zip** from [GitHub Releases](https://github.com/owariosu-droid/Aureyx-Studio/releases/tag/v0.1.0).
 
 1. Unzip the download and move **Aureyx Studio.app** to Applications. The app contains Intel and Apple Silicon code. Its deployment target is macOS 11 or later. The editor uses Apple’s built-in WebKit. It opens in the app window and runs offline.
-2. Open the app in Finder. This is a locally built, ad-hoc signed preview without Apple notarization. Gatekeeper may block it. If you trust the build and macOS offers **Open Anyway**, look in System Settings → Privacy & Security. On older systems, look under System Preferences → Security & Privacy → General. Leave system-wide security protections enabled.
+2. Open the app in Finder. This preview is signed ad hoc and has no Apple notarization. Gatekeeper may block it. If you trust the build and macOS offers **Open Anyway**, look in System Settings → Privacy & Security. On older systems, look under System Preferences → Security & Privacy → General. Leave system-wide security protections enabled.
 3. Press **Space** to hear *Nocturne*, the included eight-track project. The meters initially show measured peak RMS levels from the demo. They switch to live stereo readings during playback.
 4. Choose **File → New project** to begin a blank session, or **Import** to continue an existing song.
 
@@ -48,4 +48,4 @@ Audio is held in memory while loaded. Save and reopen to discard unused session 
 
 The built-in synth approximates oscillator tuning, levels, envelopes and selected static wavetable frames. It does not run Vital, Serum, AU or VST plug-ins. Modulation, sample and granular engines, third-party FX and external wavetables may sound very different. Keep the source presets. Audio pitch and tempo edits use playback-rate and clip timing controls without elastic time stretching.
 
-This preview was cross-compiled in Linux. The editor was exercised in WebKit and Chromium. Native Mac launch, dialogs, microphone permission, hardware latency and memory use still need verification on Macs. Third-party licenses are included in the app’s Resources folder.
+The [GitHub Mac build](https://github.com/owariosu-droid/Aureyx-Studio/actions/runs/50692011999) verified both processor architectures, checked the code signature and launched the unzipped app on macOS 15 with Apple Silicon. The launch check found the demo arrangement, playback controls and mixer. Intel launch, microphone permission, native file dialogs, hardware latency and memory on older Macs still need testing. Third-party licenses are included in the app’s Resources folder.

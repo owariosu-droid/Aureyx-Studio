@@ -13,6 +13,8 @@ Aureyx Studio is a noncommercial digital audio workstation for Intel and Apple S
 3. This preview is signed ad hoc and has no Apple notarization. If macOS blocks it and you trust the download, go to **System Settings → Privacy & Security → Open Anyway**. Older Macs have this option in **System Preferences → Security & Privacy → General**.
 4. Press **Space** to play the eight-track *Nocturne* demo. Use **⌘N** to start a project, **⌘O** to import and **⌘S** to save a portable `.aureyx` file.
 
+[The release build](https://github.com/owariosu-droid/Aureyx-Studio/actions/runs/50692011999) passed a launch test on macOS 15 with Apple Silicon. Both executable architectures passed validation. Launch on Intel and performance on older hardware are untested.
+
 The app targets macOS 11 or later. Install the latest system WebKit updates available for your Mac. On older hardware, enable **Low-power metering** and use shorter render selections.
 
 ## What you can do
@@ -38,6 +40,8 @@ This installs the locked dependencies, compiles the local editor, builds the Uni
 The alternative Linux cross-build uses mac/Studio.m with Zig 0.14.1, the minimal interface declarations in mac/cross, and rcodesign 0.29.0. To repeat the cross-build, run `npm ci` and `npm run build`, run `python3 mac/cross/build.py` with Zig on PATH, run `node scripts/bundle.mjs`, then `rcodesign sign "mac/build/Aureyx Studio.app"`. The cross-build does not redistribute an Apple SDK. Use the Mac build script on a Mac.
 
 ## Checks
+
+The [Mac build workflow](https://github.com/owariosu-droid/Aureyx-Studio/actions/workflows/macos.yml) is also available from **Actions → Build and check the Mac app → Run workflow**. It builds a ZIP, extracts it, checks the bundle signature and both architectures, and launches the packaged app to verify the mixer, clips and transport. It uploads the tested ZIP as a temporary artifact. The permanent public download is under **Releases**.
 
 - `npm test` covers clip slicing, note timing, envelopes, generated audio, invalid files and synthetic Vital conversion.
 - `npm run smoke` tests the compiled editor in an isolated Chromium process with a simulated Mac file bridge. Run `npm run build` first. Set CHROME to the executable path if necessary. Set WEBKIT to a Playwright-compatible WebKit executable to test the file-based editor. `node tests/record.mjs` uses a synthetic microphone. After packaging the app, `node tests/bridge.mjs` checks the bundled editor and verifies each save chunk.
