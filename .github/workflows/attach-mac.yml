@@ -1,0 +1,50 @@
+name: Attach a checked Mac build to a draft release
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: Successful Mac build run ID from this repository
+        required: true
+        type: string
+      tag:
+        description: Draft release tag, for example v0.1.0
+        required: true
+        type: string
+      sha256:
+        description: Expected SHA-256 of the tested Mac ZIP
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  attach:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the Mac artifact and attach it to the existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ inputs.run }}
+          TAG: ${{ inputs.tag }}
+          SHA256: ${{ inputs.sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN" =~ ^[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN" | jq -e --arg repo "$GH_REPO" '
+            .conclusion == "success" and .head_branch == "main" and
+            .head_repository.full_name == $repo and .path == ".github/workflows/macos.yml" and
+            (.event == "push" or .event == "workflow_dispatch")'
+          [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" == true ]]
+          gh run download "$RUN" -n Aureyx-Studio-macOS
+          test -f Aureyx-Studio-macOS.zip && test ! -L Aureyx-Studio-macOS.zip
+          printf '%s  %s\n' "$SHA256" Aureyx-Studio-macOS.zip | sha256sum --check -
+          gh release upload "$TAG" Aureyx-Studio-macOS.zip
