@@ -1,0 +1,37 @@
+{
+  "name": "aureyx-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "build:mac": "sh mac/build-mac.sh",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "smoke": "node tests/smoke.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
+    "@fontsource/pirata-one": "^5.3.1",
+    "cborg": "^7.0.1",
+    "fflate": "^0.8.4",
+    "flpdiff": "^0.3.0",
+    "fzstd": "^0.1.1",
+    "immer": "^11.2.15",
+    "lucide-react": "^1.94.0",
+    "midi-file": "^1.2.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "sharp": "^0.35.6",
+    "typescript": "5.9",
+    "vite": "^7.3.8",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
