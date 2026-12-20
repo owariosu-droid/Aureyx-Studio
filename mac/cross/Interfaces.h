@@ -11,8 +11,13 @@ typedef struct {NSPoint origin;NSSize size;} NSRect;
 enum { NSApplicationActivationPolicyRegular=0, NSModalResponseOK=1, NSAlertSecondButtonReturn=1001, NSTerminateCancel=0, NSTerminateNow=1, NSBackingStoreBuffered=2 };
 @class NSString, NSArray, NSNotification, NSAppearance, NSMenu;
 @class NSError;
+@interface NSArray<__covariant ObjectType> : NSObject
+@end
+@interface NSObject (AureyxScheduling)
+- (void)performSelector:(SEL)selector withObject:(id)object afterDelay:(double)delay;
+@end
 @interface NSNumber : NSObject
-- (BOOL)boolValue;
+- (int)intValue;
 @end
 @protocol NSApplicationDelegate @end
 @protocol NSWindowDelegate @end
@@ -91,7 +96,7 @@ enum { NSApplicationActivationPolicyRegular=0, NSModalResponseOK=1, NSAlertSecon
 @interface NSOpenPanel : NSSavePanel
 + (id)openPanel;
 @property BOOL allowsMultipleSelection, canChooseFiles, canChooseDirectories;
-- (NSArray *)URLs;
+- (NSArray<NSURL *> *)URLs;
 @end
 @interface NSAlert : NSObject
 @property(copy) NSString *messageText,*informativeText;

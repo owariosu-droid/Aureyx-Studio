@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/macos.yml']
+    paths: ['.github/workflows/macos.yml', 'mac/Studio.m', 'mac/build-mac.sh']
 
 permissions:
   contents: read

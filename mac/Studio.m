@@ -17,11 +17,32 @@
 @property(strong) WKWebView *editor;
 @property BOOL dirty;
 @property int file;
+@property int launchAttempts;
 @property(copy) NSString *tempPath;
 @property(copy) NSString *destination;
 @end
 
 @implementation Studio
+// Only the optional launch check polls. The first layout pass can have zero size.
+- (void)checkEditor {
+    NSString *script = @"(() => {"
+        "const visible = el => el && el.getBoundingClientRect().width > 0;"
+        "if (!visible(document.querySelector('.play')) || typeof window.macAction !== 'function') return -1;"
+        "if (document.querySelectorAll('.strip').length !== 9) return -2;"
+        "if (!visible(document.querySelector('.clip'))) return -3;"
+        "return document.querySelectorAll('.clip').length; })()";
+    [_editor evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+        if (error) {fputs("Unable to inspect the mounted editor.\n", stderr);exit(1);}
+        int clips = [result intValue];
+        fprintf(stderr,"Launch check %d, clip count or check result %d\n", ++self->_launchAttempts, clips);
+        if (clips == 38) {
+            puts("Aureyx editor ready");
+            exit(0);
+        }
+        if (self->_launchAttempts >= 30) exit(1);
+        [self performSelector:@selector(checkEditor) withObject:nil afterDelay:0.2];
+    }];
+}
 - (void)discardTemporary {
     if (_file >= 0) close(_file);
     if (_tempPath) unlink(_tempPath.fileSystemRepresentation);
@@ -40,16 +61,9 @@
         _dirty = [value isEqualToString:@"dirty:yes"];
         [_studioWindow setDocumentEdited:_dirty];
         reply(@"ok", nil);
-        // The first state update arrives after React mounts the bundled editor.
         const char *probe = getenv("AUREYX_LAUNCH_CHECK");
-        if (probe && !strcmp(probe, "1")) {
-            [_editor evaluateJavaScript:@"document.querySelectorAll('.clip').length === 38 && !!document.querySelector('.play')"
-                       completionHandler:^(id ready, NSError *error) {
-                if (error || ![ready boolValue]) exit(1);
-                puts("Aureyx editor ready");
-                exit(0);
-            }];
-        }
+        if (probe && !strcmp(probe, "1") && !_launchAttempts)
+            [self performSelector:@selector(checkEditor) withObject:nil afterDelay:0.2];
         return;
     }
     if ([value hasPrefix:@"save:"]) {
@@ -93,7 +107,7 @@
     reply(nil,@"Unknown request");
 }
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
-  initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray *))handler {
+  initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))handler {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
     panel.canChooseFiles = YES; panel.canChooseDirectories = NO;
