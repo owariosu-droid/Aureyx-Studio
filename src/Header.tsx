@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import {
   ChevronDown,
+  Search,
   Download,
   Upload,
   Undo2,
@@ -31,19 +32,23 @@ export function Mark() {
   )
 }
 type Row = [string, () => void, string?]
-function lists(u: Studio): Record<string, Row[]> {
+export function lists(u: Studio): Record<string, Row[]> {
   return {
     File: [
       ['New project', () => u.guard(() => u.load(blank())), '⌘N'],
       ['Open or import…', () => u.open('import'), '⌘O'],
-      ['Save project…', u.saveProject, '⌘S'],
+      ['Save project', u.saveProject, '⌘S'],
+      ['Save project as…', u.saveAs, '⇧⌘S'],
       ['Export…', () => u.open('export'), '⌘E'],
       ['Load demo', () => u.guard(() => u.load(demo()))],
     ],
     Edit: [
       ['Undo', () => u.history(), '⌘Z'],
       ['Redo', () => u.history(true), '⇧⌘Z'],
-      ['Duplicate clip', () => u.copyClip(), '⌘D'],
+      ['Select all clips', () => u.selectGroup(u.song.clips), '⌘A'],
+      ['Loop selection', u.loopSelection, '⌘L'],
+      ['Mute or unmute clips', u.muteClips, '⌘U'],
+      ['Duplicate clips', () => u.copyClip(), '⌘D'],
       ['Split at playhead', u.splitHere, '⌘K'],
       ['Make pattern unique', u.unique],
       ['Delete clip', () => u.remove(), '⌫'],
@@ -58,6 +63,9 @@ function lists(u: Studio): Record<string, Row[]> {
       ['Mixer', () => u.openDock('Mixer'), 'F9'],
       ['Instrument', () => u.openDock('Instrument')],
       ['Clip editor', () => u.openDock('Clip')],
+      ['Fit song', () => u.fit(), '⌘0'],
+      ['Fit selection', () => u.fit(true), '⌘G'],
+      [u.follow ? 'Stop following playhead' : 'Follow playhead', u.toggleFollow],
       ['Fit 16 bars', () => u.setZoom(1)],
     ],
     Options: [
@@ -67,6 +75,7 @@ function lists(u: Studio): Record<string, Row[]> {
       ['Project info', () => u.open('report')],
     ],
     Help: [
+      ['Find command…', () => u.open('commands'), '⌘F'],
       ['Keyboard shortcuts', () => u.open('keys'), 'F1'],
       ['Getting started', () => u.open('help')],
       ['About Aureyx', () => u.open('about')],
@@ -84,7 +93,8 @@ function lists(u: Studio): Record<string, Row[]> {
               }),
           }),
       ],
-      ['Save project…', u.saveProject, '⌘S'],
+      ['Save project', u.saveProject, '⌘S'],
+      ['Save project as…', u.saveAs, '⇧⌘S'],
       ['Project info', () => u.open('report')],
     ],
   }
@@ -149,6 +159,9 @@ export function Header({ u }: { u: Studio }) {
       <nav>{['File', 'Edit', 'View', 'Options', 'Help'].map(menu)}</nav>
       {menu('project')}
       <div className="actions">
+        <Icon title="Find command (⌘F)" click={() => u.open('commands')}>
+          <Search />
+        </Icon>
         <Icon title="Undo (⌘Z)" click={() => u.history()} disabled={!u.canUndo}>
           <Undo2 />
         </Icon>

@@ -31,7 +31,7 @@ function App() {
       onDropCapture={() => over(false)}
       onDrop={(e) => {
         e.preventDefault()
-        u.importFiles(Array.from(e.dataTransfer.files))
+        u.dropFiles(e.dataTransfer)
       }}
     >
       <Header u={u} />
@@ -52,7 +52,19 @@ function App() {
         <div className="footertext">
           {u.rec ? 'Recording · ' + u.tr.name : u.playing ? 'Playing' : u.dirty ? 'Unsaved changes' : 'Ready'}
         </div>
+        {u.group.length > 1 && (
+          <div className="selection-tools">
+            <b>{u.group.length} selected</b>
+            <button onClick={u.loopSelection}>Loop</button>
+            <button onClick={u.copyClip}>Duplicate</button>
+            <button onClick={u.muteClips}>{u.selected.muted ? 'Unmute' : 'Mute'}</button>
+          </div>
+        )}
         <span className="spacer" />
+        <button className="project-stats" onClick={() => u.open('report')}>
+          {u.song.tracks.length} tracks · {u.song.clips.length} clips
+        </button>
+        <i className="sep" />
         <span className="elapsed">
           <Clock3 size={13} />
           <span id="elapsed">00:00.00</span>

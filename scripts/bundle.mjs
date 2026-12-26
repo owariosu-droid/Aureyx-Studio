@@ -38,7 +38,7 @@ await fs.writeFile(
   join(res, 'Aureyx.icns'),
   Buffer.concat([Buffer.from('icns'), length(bytes.length + 8), bytes]),
 )
-let licenses = 'Aureyx Studio 0.1.0 · Noncommercial preview\n\nThird-party notices\n'
+let licenses = 'Aureyx Studio 0.2.0 · Noncommercial preview\n\nThird-party notices\n'
 for (const dep of [
   'react',
   'react-dom',

@@ -26,6 +26,7 @@ enum { NSApplicationActivationPolicyRegular=0, NSModalResponseOK=1, NSAlertSecon
 @interface NSString : NSObject
 + (id)stringWithUTF8String:(const char *)s;
 + (id)stringWithFormat:(NSString *)fmt,...;
+- (BOOL)hasSuffix:(NSString *)s;
 - (BOOL)hasPrefix:(NSString *)s;
 - (BOOL)isEqualToString:(NSString *)s;
 - (NSString *)substringFromIndex:(NSUInteger)i;
@@ -105,6 +106,7 @@ enum { NSApplicationActivationPolicyRegular=0, NSModalResponseOK=1, NSAlertSecon
 @end
 @interface WKOpenPanelParameters : NSObject
 - (BOOL)allowsMultipleSelection;
+- (BOOL)allowsDirectories;
 @end
 @interface WKFrameInfo : NSObject
 - (BOOL)isMainFrame;

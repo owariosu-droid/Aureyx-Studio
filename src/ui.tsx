@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode, type PointerEvent as PE } from 'react'
 import { AudioLines, Bell, Drum, Guitar, Piano, Waves, Wind, X } from 'lucide-react'
-import { engine } from './engine'
+import { engine, watchMeter } from './engine'
 import { clamp, pad, type Mix } from './model'
 import type { Studio } from './studio'
 export const color = (c: string) => ({ '--c': c }) as CSSProperties
@@ -173,6 +173,7 @@ export function Meter({
   horizontal?: boolean
   reference?: number[]
 }) {
+  useEffect(() => watchMeter(id), [id])
   const ref = reference || [0, 0]
   return (
     <div
@@ -209,6 +210,7 @@ export function useAnimation(u: Studio) {
     const samples = new Float32Array(512)
     const animate = (now: number) => {
       if (engine.running) req = requestAnimationFrame(animate)
+      if (engine.running && document.hidden) return
       if (now - last < (u.eco ? 65 : 30)) return
       last = now
       const pos = Math.max(0, engine.now())
@@ -228,7 +230,7 @@ export function useAnimation(u: Studio) {
           offset = Number(el.dataset.offset || 0)
         const beat = el.dataset.kind === 'piano' ? (pos - offset + u.pat.len) % u.pat.len : pos
         el.style.transform = 'translateX(' + beat * scale + 'px)'
-        if (el.id === 'arrhead' && engine.running && !u.mode) {
+        if (el.id === 'arrhead' && engine.running && u.follow && !u.mode) {
           const scroller = document.getElementById('sequence')!
           const width = scroller.clientWidth - parseFloat(el.dataset.header!)
           if (beat * scale > scroller.scrollLeft + width || beat * scale < scroller.scrollLeft)
@@ -248,6 +250,7 @@ export function useAnimation(u: Studio) {
           const value = scaleLevel(Math.sqrt(rms / 512)),
             prev = Number(el.dataset[key] || 0)
           const current = Math.max(value, prev - 0.052)
+          if (prev === current && el.dataset[key] != null) continue
           el.dataset[key] = String(current)
           el.style.setProperty('--' + key, String(current))
         }
@@ -255,7 +258,19 @@ export function useAnimation(u: Studio) {
     }
     animate(performance.now())
     return () => cancelAnimationFrame(req)
-  }, [u.playing, u.eco, u.dock, u.position, u.mode, u.pat, u.song.bpm, u.song.num, u.song.den, u.zoom])
+  }, [
+    u.playing,
+    u.eco,
+    u.follow,
+    u.dock,
+    u.position,
+    u.mode,
+    u.pat,
+    u.song.bpm,
+    u.song.num,
+    u.song.den,
+    u.zoom,
+  ])
 }
 export function Dialog({
   u,
@@ -308,21 +323,48 @@ export function Range({
   step?: number
   unit?: string
 }) {
+  const [editing, set] = useState(false)
+  const precision = step === 1 ? 0 : step === 0.1 ? 1 : step < 0.01 ? 3 : 2
   return (
-    <label className="range">
+    <div className="range">
       <span>{name}</span>
       <input
         type="range"
+        aria-label={name}
         min={min}
         max={max}
         step={step}
         value={value}
         onChange={(e) => onChange(+e.target.value)}
       />
-      <output>
-        {value.toFixed(step === 1 ? 0 : step === 0.1 ? 1 : 2)}
-        {unit}
-      </output>
-    </label>
+      {editing ? (
+        <input
+          className="precise"
+          type="number"
+          autoFocus
+          aria-label={name + ' exact value'}
+          defaultValue={+value.toFixed(5)}
+          onFocus={(e) => e.target.select()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              if (e.key === 'Escape') e.currentTarget.value = ''
+              e.currentTarget.blur()
+            }
+          }}
+          onBlur={(e) => {
+            const x = e.target.valueAsNumber
+            if (Number.isFinite(x)) onChange(clamp(step === 1 ? Math.round(x) : x, min, max))
+            set(false)
+          }}
+        />
+      ) : (
+        <button className="read-value" title="Enter exact value" onClick={() => set(true)}>
+          {value.toFixed(precision)}
+          {unit}
+        </button>
+      )}
+    </div>
   )
 }

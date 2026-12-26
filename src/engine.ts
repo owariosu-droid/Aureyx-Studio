@@ -1,7 +1,8 @@
-import { type Osc, type Track, type Mix, type Song, active, clamp, endOf, uid, envelopeAt } from './model.ts'
+import { type Osc, type Track, type Mix, type Song, clamp, endOf, uid, envelopeAt } from './model.ts'
 import { hz, patchFor, sampleData, oneShot, rate } from './voices.ts'
-import { events, type Hit } from './events.ts'
-export type Media = { name: string; buffer: AudioBuffer; bytes: Blob }
+import { score, type Hit } from './events.ts'
+import { type Media, readAudio } from './media.ts'
+export type { Media } from './media.ts'
 export const media = new Map<string, Media>()
 let context: AudioContext | undefined
 let suspendTimer = 0
@@ -18,10 +19,12 @@ export function awaken() {
   if (c.state !== 'running') void c.resume()
   return c
 }
-export async function loadSample(name: string, blob: Blob) {
-  const buffer = await ctx().decodeAudioData(await blob.arrayBuffer())
-  idle()
-  return { name, buffer, bytes: blob }
+export async function loadSample(name: string, blob: Blob, signal?: AbortSignal) {
+  try {
+    return await readAudio(name, blob, (bytes) => ctx().decodeAudioData(bytes), signal)
+  } finally {
+    if (context && !engine.running) idle()
+  }
 }
 const factory = new Map<string, AudioBuffer>()
 function bufferFor(id: string) {
@@ -52,6 +55,19 @@ function reverse(b: AudioBuffer) {
   return reversed.get(b)!
 }
 const shaper = Float32Array.from({ length: 1025 }, (_, i) => Math.tanh((i / 512 - 1) * 4))
+const viewers = new Map<string, number>()
+export function watchMeter(id: string) {
+  viewers.set(id, (viewers.get(id) || 0) + 1)
+  engine.graph?.buses.get(id)?.monitor(true)
+  return () => {
+    const count = (viewers.get(id) || 1) - 1
+    if (count) viewers.set(id, count)
+    else {
+      viewers.delete(id)
+      engine.graph?.buses.get(id)?.monitor(false)
+    }
+  }
+}
 function bus(c: BaseAudioContext, m: Mix, dest: AudioNode, bpm: number, live: boolean) {
   const input = c.createGain(),
     low = c.createBiquadFilter(),
@@ -77,9 +93,12 @@ function bus(c: BaseAudioContext, m: Mix, dest: AudioNode, bpm: number, live: bo
   }
   input.connect(low).connect(mid).connect(high).connect(lp)
   let out: AudioNode = lp
+  const feedback: AudioNode[] = []
+  let echo: AudioParam | undefined, room: AudioParam | undefined, drive: AudioParam | undefined
   if (m.drive) {
     const ws = c.createWaveShaper(),
       pre = c.createGain()
+    drive = pre.gain
     pre.gain.value = m.drive * 5 + 0.35
     ws.curve = shaper
     out = out.connect(pre).connect(ws)
@@ -88,15 +107,26 @@ function bus(c: BaseAudioContext, m: Mix, dest: AudioNode, bpm: number, live: bo
   const automation = m.envelope?.length ? c.createGain() : null
   if (automation) out = out.connect(automation)
   out.connect(pan).connect(vol).connect(dest)
-  const meter = live ? [c.createAnalyser(), c.createAnalyser()] : undefined
-  if (meter) {
-    const split = c.createChannelSplitter(2)
-    vol.connect(split)
-    meter.forEach((m, i) => {
-      m.fftSize = 512
-      split.connect(m, i)
-    })
+  let meter: AnalyserNode[] | undefined
+  let split: ChannelSplitterNode | undefined
+  function monitor(on: boolean) {
+    if (!live || on === !!split) return
+    if (!on && split) {
+      vol.disconnect(split)
+      split.disconnect()
+      split = undefined
+      meter = undefined
+    } else if (on) {
+      const node = (split = c.createChannelSplitter(2))
+      vol.connect(node)
+      meter = [c.createAnalyser(), c.createAnalyser()]
+      meter.forEach((v, i) => {
+        v.fftSize = 512
+        node.connect(v, i)
+      })
+    }
   }
+  monitor(viewers.has(m.id))
   // Post-fader sends. A channel only incurs delay/reverb memory when it uses the send.
   if (m.delay) {
     const delay = c.createDelay((0.75 * 60) / bpm + 0.01),
@@ -104,18 +134,22 @@ function bus(c: BaseAudioContext, m: Mix, dest: AudioNode, bpm: number, live: bo
       wet = c.createGain()
     delay.delayTime.value = (0.75 * 60) / bpm
     fb.gain.value = 0.36
+    echo = wet.gain
+    feedback.push(fb)
     wet.gain.value = m.delay
     vol.connect(delay).connect(fb).connect(delay)
     delay.connect(wet).connect(dest)
   }
   if (m.verb) {
     const wet = c.createGain()
+    room = wet.gain
     wet.gain.value = m.verb * 0.47
     wet.connect(dest)
     for (const sec of [0.043, 0.061, 0.079, 0.101]) {
       const delay = c.createDelay(0.13),
         fb = c.createGain(),
         filt = c.createBiquadFilter()
+      feedback.push(fb)
       fb.gain.value = 0.71
       delay.delayTime.value = sec
       filt.frequency.value = 4100
@@ -130,6 +164,9 @@ function bus(c: BaseAudioContext, m: Mix, dest: AudioNode, bpm: number, live: bo
     }
     set(vol.gain, on ? t.vol : 0)
     set(pan.pan, t.pan)
+    if (echo) set(echo, t.delay)
+    if (room) set(room, t.verb * 0.47)
+    if (drive) set(drive, t.drive * 5 + 0.35)
     set(low.gain, t.eq ? t.low : 0)
     set(high.gain, t.eq ? t.high : 0)
     set(mid.gain, t.eq ? t.mid : 0)
@@ -142,7 +179,21 @@ function bus(c: BaseAudioContext, m: Mix, dest: AudioNode, bpm: number, live: bo
     }
   }
   update(m, !m.mute, true)
-  return { input, meter, update, vol, automation }
+  return {
+    input,
+    get meter() {
+      return meter
+    },
+    monitor,
+    update,
+    vol,
+    automation,
+    dispose() {
+      monitor(false)
+      vol.disconnect()
+      for (const node of feedback) node.disconnect()
+    },
+  }
 }
 type Bus = ReturnType<typeof bus>
 function graph(c: BaseAudioContext, s: Song, live: boolean) {
@@ -158,11 +209,13 @@ function graph(c: BaseAudioContext, s: Song, live: boolean) {
   sink.connect(limiter).connect(c.destination)
   buses.set('master', master)
   let state = s
+  let currentTracks = new Map(s.tracks.map((t) => [t.id, t]))
+  let solo = s.tracks.some((t) => t.solo)
   const get = (t: Track) => {
     if (!buses.has(t.id)) {
-      const mix = state.tracks.find((v) => v.id === t.id) || t
+      const mix = currentTracks.get(t.id) || t
       const b = bus(c, mix, master.input, s.bpm, live)
-      b.update(mix, active(mix, state.tracks), true)
+      b.update(mix, !mix.mute && (!solo || mix.solo), true)
       buses.set(t.id, b)
     }
     return buses.get(t.id)!
@@ -184,6 +237,16 @@ function graph(c: BaseAudioContext, s: Song, live: boolean) {
     master,
     automate,
     setState: (next: Song) => {
+      if (state.master !== next.master) master.update(next.master, !next.master.mute)
+      if (state.tracks !== next.tracks) {
+        const soloed = next.tracks.some((t) => t.solo)
+        for (const t of next.tracks) {
+          if (soloed !== solo || currentTracks.get(t.id) !== t)
+            buses.get(t.id)?.update(t, !t.mute && (!soloed || t.solo))
+          currentTracks.set(t.id, t)
+        }
+        solo = soloed
+      }
       state = next
     },
   }
@@ -317,7 +380,7 @@ export const engine = {
   sources: new Set<AudioScheduledSourceNode>(),
   now() {
     if (!this.running) return this.position
-    const b = ((ctx().currentTime - this.startTime) * this.bpm) / 60 + this.from
+    const b = (Math.max(0, ctx().currentTime - this.startTime) * this.bpm) / 60 + this.from
     return this.loop && b >= this.stopAt
       ? this.loopStart + ((b - this.stopAt) % (this.stopAt - this.loopStart))
       : b
@@ -340,19 +403,17 @@ export const engine = {
     idle()
     setTimeout(() => {
       g.sink.disconnect()
-      g.buses.forEach((b) => b.vol.disconnect())
+      g.buses.forEach((b) => b.dispose())
     }, 60)
   },
   mix(s: Song) {
     this.graph?.setState(s)
-    this.graph?.master.update(s.master, !s.master.mute)
-    for (const t of s.tracks) this.graph?.buses.get(t.id)?.update(t, active(t, s.tracks))
   },
   start(s: Song, pos: number) {
     this.stop()
     const c = awaken(),
       g = graph(c, s, true),
-      seq = events(s),
+      timeline = score(s),
       sec = 60 / s.bpm
     this.graph = g
     this.bpm = s.bpm
@@ -364,7 +425,7 @@ export const engine = {
     this.running = true
     let from = this.from,
       origin = this.startTime,
-      i = 0,
+      scheduled = from,
       tick = Math.ceil(from / (4 / s.den))
     g.automate(from, this.stopAt, origin)
     const own = (src: AudioScheduledSourceNode) => {
@@ -373,40 +434,48 @@ export const engine = {
     }
     const schedule = () => {
       const horizon = c.currentTime + 0.155
-      const at = (beat: number) => origin + (beat - from) * sec
-      while (i < seq.length && seq[i].at < this.stopAt && at(seq[i].at) < horizon) {
-        const h = seq[i++],
-          b = Math.max(from, h.at),
-          d = (Math.min(this.stopAt, h.at + h.d) - b) * sec
-        if (d > 0.001)
-          hit(c, g.get(h.t).input, h, Math.max(c.currentTime, at(b)), d, (b - h.at) * sec, s.bpm, own)
-      }
-      while ((tick * 4) / s.den < this.stopAt && at((tick * 4) / s.den) < horizon) {
-        if (this.click) {
-          const o = c.createOscillator(),
-            v = c.createGain(),
-            t = at((tick * 4) / s.den)
-          o.frequency.value = tick % s.num ? 980 : 1460
-          v.gain.setValueAtTime(0.17, t)
-          v.gain.exponentialRampToValueAtTime(0.0001, t + 0.052)
-          o.connect(v).connect(g.sink)
-          o.start(t)
-          o.stop(t + 0.06)
-          own(o)
+      for (let pass = 0; pass < 64; pass++) {
+        const at = (beat: number) => origin + (beat - from) * sec
+        const until = Math.min(this.stopAt, from + (horizon - origin) / sec)
+        if (until > scheduled) {
+          for (const h of timeline(scheduled, until, scheduled === from)) {
+            const b = Math.max(from, h.at),
+              d = (Math.min(this.stopAt, h.at + h.d) - b) * sec
+            if (d > 0.001)
+              hit(c, g.get(h.t).input, h, Math.max(c.currentTime, at(b)), d, (b - h.at) * sec, s.bpm, own)
+          }
+          scheduled = until
         }
-        tick++
-      }
-      const end = at(this.stopAt)
-      if (this.loop && end <= horizon) {
-        origin = end
-        from = this.loopStart
-        i = 0
-        tick = Math.ceil(from / (4 / s.den))
-        g.automate(from, this.stopAt, origin)
-      } else if (!this.loop && end <= c.currentTime) {
-        this.stop()
-        this.position = 0
-        this.finish()
+        while ((tick * 4) / s.den < this.stopAt && at((tick * 4) / s.den) < horizon) {
+          if (this.click) {
+            const o = c.createOscillator(),
+              v = c.createGain(),
+              t = at((tick * 4) / s.den)
+            o.frequency.value = tick % s.num ? 980 : 1460
+            v.gain.setValueAtTime(0.17, t)
+            v.gain.exponentialRampToValueAtTime(0.0001, t + 0.052)
+            o.connect(v).connect(g.sink)
+            o.start(t)
+            o.stop(t + 0.06)
+            own(o)
+          }
+          tick++
+        }
+        const end = at(this.stopAt)
+        if (this.loop && end <= horizon) {
+          origin = end
+          from = this.loopStart
+          scheduled = from
+          tick = Math.ceil(from / (4 / s.den))
+          g.automate(from, this.stopAt, origin)
+        } else {
+          if (!this.loop && end <= c.currentTime) {
+            this.stop()
+            this.position = 0
+            this.finish()
+          }
+          break
+        }
       }
     }
     this.timer = window.setInterval(schedule, 42)
@@ -421,8 +490,9 @@ export async function render(s: Song, rate: number, start: number, end: number, 
   const c = new OfflineAudioContext(2, length, rate),
     g = graph(c, s, false)
   g.automate(start, end, 0)
-  for (const h of events(s)) {
-    if (!active(h.t, s.tracks) || h.at >= end || h.at + h.d <= start) continue
+  const solo = s.tracks.some((t) => t.solo)
+  for (const h of score(s)(start, end)) {
+    if (h.t.mute || (solo && !h.t.solo)) continue
     const at = Math.max(h.at, start)
     hit(
       c,

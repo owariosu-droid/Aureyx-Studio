@@ -1,4 +1,4 @@
-import { zipSync, unzipSync, strFromU8, strToU8 } from 'fflate'
+import { zipSync, Zip, ZipPassThrough, strFromU8, strToU8 } from 'fflate'
 import { parseMidi, writeMidi, type MidiEvent } from 'midi-file'
 import {
   active,
@@ -16,6 +16,8 @@ import {
 } from './model.ts'
 import { events } from './events.ts'
 import { media, loadSample, render, waveFile, type Media } from './engine.ts'
+import ArchiveReader from './archive.worker?worker&inline'
+import { checkAbort } from './media.ts'
 import FlpReader from './import.worker?worker&inline'
 declare global {
   interface Window {
@@ -35,9 +37,9 @@ export async function preferences(key: string, value?: string) {
     localStorage.setItem(key, value)
   } catch {}
 }
-export async function save(blob: Blob, name: string) {
+export async function save(blob: Blob, name: string, quick = false) {
   if (!native) throw Error('Open Aureyx Studio.app to save files.')
-  if ((await native.postMessage('save:' + name)) !== 'ok') return false
+  if ((await native.postMessage((quick ? 'quick:' : 'save:') + name)) !== 'ok') return false
   try {
     // Limit the peak WebKit bridge allocation to one chunk, even for long exports.
     const size = 384 * 1024
@@ -60,37 +62,63 @@ export async function save(blob: Blob, name: string) {
 function zip(files: Record<string, Uint8Array>) {
   return new Blob([zipSync(files, { level: 0 }) as BlobPart], { type: 'application/zip' })
 }
-export function unpack(b: Uint8Array) {
-  let total = 0
-  return unzipSync(b, {
-    filter: (f) => {
-      if (!/\.(flp|wav|mp3|ogg|flac|aac|m4a|aif|aiff|json|webm|bin)$/i.test(f.name)) return false
-      total += f.originalSize
-      if (total > 512 * 1024 * 1024)
-        throw Error('Expanded archive exceeds 512 MB. Open the FLP separately and relink media.')
-      return true
-    },
+export function unpack(b: ArrayBuffer, signal: AbortSignal) {
+  checkAbort(signal)
+  return new Promise<Record<string, Uint8Array>>((resolve, reject) => {
+    const w = new ArchiveReader()
+    function finish() {
+      w.terminate()
+      signal.removeEventListener('abort', abort)
+    }
+    function abort() {
+      finish()
+      reject(new DOMException('Import cancelled', 'AbortError'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    w.onmessage = ({ data }) => {
+      finish()
+      if (data.error) reject(Error(data.error))
+      else resolve(data.data)
+    }
+    w.onerror = (e) => {
+      finish()
+      reject(Error(e.message || 'Could not read this ZIP.'))
+    }
+    w.postMessage(b, [b])
   })
 }
-export async function archive(s: Song) {
+// Store media in chunks so a save does not hold all inputs and a second full ZIP buffer.
+export async function archive(s: Song, status?: (v: string) => void) {
   let total = 0
   const assets: Record<string, string> = {},
-    data: Record<string, Uint8Array> = {}
+    chunks: BlobPart[] = []
+  const zip = new Zip((err, data) => {
+    if (err) throw err
+    chunks.push(data as BlobPart)
+  })
   const used = new Set([...s.tracks.map((t) => t.sample), ...s.clips.map((c) => c.audio)])
   for (const [id, m] of media)
     if (used.has(id)) {
       total += m.bytes.size
-      if (total > 510 * 1024 * 1024)
-        throw Error('Aureyx projects can embed up to 510 MB of media. Trim the source files first.')
+      if (total > 510 * 1024 * 1024) throw Error('Project media exceeds 510 MB. Trim the source files first.')
+      status?.('Saving ' + m.name)
       assets[id] = m.name
-      data[id + '.bin'] = new Uint8Array(await m.bytes.arrayBuffer())
+      const entry = new ZipPassThrough(id + '.bin')
+      zip.add(entry)
+      const chunk = 1024 * 1024
+      for (let i = 0; i < m.bytes.size; i += chunk)
+        entry.push(new Uint8Array(await m.bytes.slice(i, i + chunk).arrayBuffer()), i + chunk >= m.bytes.size)
     }
-  data['project.json'] = strToU8(JSON.stringify({ song: s, assets }))
-  if (total + data['project.json'].length > 512 * 1024 * 1024) throw Error('Project exceeds 512 MB.')
-  return zip(data)
+  const json = strToU8(JSON.stringify({ song: s, assets }))
+  if (total + json.length > 512 * 1024 * 1024) throw Error('Project exceeds 512 MB.')
+  const project = new ZipPassThrough('project.json')
+  zip.add(project)
+  project.push(json, true)
+  zip.end()
+  return new Blob(chunks, { type: 'application/zip' })
 }
-export async function restore(b: Uint8Array) {
-  const data = unpack(b),
+export async function restore(b: ArrayBuffer, signal: AbortSignal, status: (v: string) => void) {
+  const data = await unpack(b, signal),
     obj = JSON.parse(strFromU8(data['project.json'])),
     s: Song = obj.song
   if (
@@ -147,7 +175,10 @@ export async function restore(b: Uint8Array) {
   for (const [id, name] of Object.entries(obj.assets)) {
     if (!/^[a-z\d]+$/i.test(id) || typeof name !== 'string' || !data[id + '.bin'])
       throw Error('Corrupt project media.')
-    loaded.set(id, await loadSample(name, new Blob([data[id + '.bin'] as BlobPart])))
+    status('Opening ' + name)
+    const file = new Blob([data[id + '.bin'] as BlobPart])
+    delete data[id + '.bin']
+    loaded.set(id, await loadSample(name, file, signal))
   }
   return { s, loaded }
 }
@@ -248,12 +279,17 @@ export function midi(s: Song) {
     { type: 'endOfTrack', deltaTime: 0 },
   ]
   const tracks = [header],
-    seq = events(s)
+    byTrack = new Map<string, ReturnType<typeof events>>()
+  for (const h of events(s)) {
+    if (!h.n) continue
+    if (!byTrack.has(h.t.id)) byTrack.set(h.t.id, [])
+    byTrack.get(h.t.id)!.push(h)
+  }
   s.tracks.forEach((t, i) => {
     const stream: MidiEvent[] = []
     if (!active(t, s.tracks)) return
     const channel = i % 16
-    for (const h of seq) {
+    for (const h of byTrack.get(t.id) || []) {
       if (!h.n || h.t.id !== t.id) continue
       const noteNumber = Math.max(0, Math.min(127, h.n.n + Math.round(h.c.pitch || 0)))
       const on = Math.round(h.at * 480)
@@ -304,11 +340,12 @@ export async function exportSong(s: Song, o: RenderOptions, status: (v: string) 
     waveFile(await render(song, o.rate, a, b, o.tail ? 2 : 0), o.bits, o.normalize)
   if (o.format === 'stems') {
     const files: Record<string, Uint8Array> = {}
-    const audible = s.tracks.filter(
-      (t) => active(t, s.tracks) && s.clips.some((c) => !c.muted && c.track === t.id),
+    const used = new Set(
+      s.clips.filter((c) => !c.muted && c.start < b && c.start + c.len > a).map((c) => c.track),
     )
+    const audible = s.tracks.filter((t) => active(t, s.tracks) && used.has(t.id))
     if (!audible.length) throw Error('No audible tracks to render.')
-    if ((((audible.length * (b - a) * 60) / s.bpm) * o.rate * o.bits) / 4 > 480e6)
+    if ((((audible.length * (b - a + (o.tail ? s.bpm / 30 : 0)) * 60) / s.bpm) * o.rate * o.bits) / 4 > 480e6)
       throw Error('Choose a shorter loop or fewer solo tracks to keep stems under 480 MB.')
     for (const [i, t] of audible.entries()) {
       status('Rendering ' + (i + 1) + ' / ' + audible.length + ' · ' + t.name)

@@ -27,31 +27,19 @@ import art from './nocturne.webp'
 import bank from './peaks.json'
 import type { Studio } from './studio'
 import { preferences } from './io'
-const peaks = new WeakMap<AudioBuffer, number[]>()
-export function getPeaks(id: string) {
-  const a = media.get(id)?.buffer
-  if (!a) return
-  if (!peaks.has(a)) {
-    const data = a.getChannelData(0),
-      n = clamp(Math.round(a.duration * 500), 400, 64000)
-    const p = Array.from({ length: n }, (_, i) => {
-      let m = 0
-      for (
-        let j = Math.floor((i * data.length) / n);
-        j < ((i + 1) * data.length) / n;
-        j += Math.max(1, Math.floor(data.length / n / 150))
-      )
-        m = Math.max(m, Math.abs(data[j]))
-      return m
-    })
-    let top = 0.001
-    for (const x of p) top = Math.max(top, x)
-    peaks.set(
-      a,
-      p.map((x) => x / top),
+const factoryPeaks = new Map<string, Float32Array>()
+function getPeaks(id: string) {
+  const imported = media.get(id)
+  if (imported) return imported.peaks
+  const key = id.replace(/^factory:/, '')
+  const enc = (bank as Record<string, string>)[key]
+  if (!enc) return
+  if (!factoryPeaks.has(key))
+    factoryPeaks.set(
+      key,
+      Float32Array.from(atob(enc), (c) => c.charCodeAt(0) / 255),
     )
-  }
-  return peaks.get(a)!
+  return factoryPeaks.get(key)
 }
 export function Wave({
   id,
@@ -69,24 +57,14 @@ export function Wave({
   thin?: boolean
 }) {
   const path = useMemo(() => {
-    const data = getPeaks(id)
-    const key = id.replace(/^factory:/, '')
-    const enc = (bank as Record<string, string>)[key]
-    const src =
-      data ||
-      (enc
-        ? Array.from(atob(enc), (c) => c.charCodeAt(0) / 255)
-        : Array.from(
-            { length: 512 },
-            (_, i) => Math.min(1, i / 32) * Math.exp(-i / 220) * (0.55 + 0.45 * Math.sin(i * 0.55) ** 2),
-          ))
+    const src = getPeaks(id) ?? new Float32Array(1)
     const n = clamp(Math.ceil(width * (thin ? 0.55 : 1.65)), 12, 2000),
       a = from * src.length,
       step = ((to - from) * src.length) / n
     let path = ''
     for (let i = 0; i < n; i++) {
       let h = 0.018
-      for (let j = Math.floor(a + i * step); j < a + (i + 1) * step; j++)
+      for (let j = Math.max(0, Math.floor(a + i * step)); j < Math.min(src.length, a + (i + 1) * step); j++)
         h = Math.max(h, src[reverse ? src.length - 1 - j : j] || 0)
       path += 'M' + i + ' ' + (50 - 48 * h).toFixed(1) + 'V' + (50 + 48 * h).toFixed(1)
     }
@@ -117,6 +95,13 @@ export function Browser({ u }: { u: Studio }) {
     choose(name)
     listen(true)
     clearTimeout(t.current)
+    const source = media.get(name)
+    if (source) {
+      const len = Math.min(source.buffer.duration, 8)
+      cancel.current = preview({ ...u.tr, sample: name, patch: undefined }, 60, len)
+      t.current = window.setTimeout(() => listen(false), len * 1000)
+      return
+    }
     cancel.current = preview(track(0, name, name), /Bass/.test(name) ? 38 : 62, 1.2)
     t.current = window.setTimeout(() => listen(false), oneShot(name) ? 750 : 1600)
   }
@@ -266,13 +251,19 @@ export function Browser({ u }: { u: Studio }) {
               .map(([id, m]) => (
                 <button
                   key={id}
-                  className="sound"
-                  onClick={() =>
-                    preview({ ...u.tr, patch: undefined, sample: id }, 60, Math.min(m.buffer.duration, 5))
-                  }
+                  className={'sound audio-source ' + (pick === id ? 'chosen' : '')}
+                  draggable
+                  title={m.name + ' · Drag to playlist · Double-click to assign to ' + u.tr.name}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('aureyx/audio', id)
+                    e.dataTransfer.effectAllowed = 'copy'
+                  }}
+                  onClick={() => audition(id)}
                   onDoubleClick={() => u.editTrack(u.tr.id, { sample: id, patch: undefined })}
                 >
-                  {m.name}
+                  <AudioLines size={14} />
+                  <span>{m.name}</span>
+                  <small>{m.buffer.duration.toFixed(1)}s</small>
                 </button>
               ))}
             {media.size === 0 && <p>Drop audio files onto the playlist to add them here.</p>}
@@ -297,7 +288,7 @@ export function Browser({ u }: { u: Studio }) {
           >
             {live ? <Pause size={12} fill="currentColor" /> : <Play size={12} fill="currentColor" />}
           </button>
-          <b>{pick}</b>
+          <b>{media.get(pick)?.name || pick}</b>
           <Icon title="Auto preview" active={auto} click={() => autoPlay(!auto)}>
             <Volume1 size={15} />
           </Icon>

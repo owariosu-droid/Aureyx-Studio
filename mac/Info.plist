@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>studio.aureyx.desktop</string>
 <key>CFBundleExecutable</key><string>Aureyx</string>
 <key>CFBundleIconFile</key><string>Aureyx.icns</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundlePackageType</key><string>APPL</string>

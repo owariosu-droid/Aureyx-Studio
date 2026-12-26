@@ -9,10 +9,17 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <math.h>
 
 @interface Studio : NSObject <NSApplicationDelegate,NSWindowDelegate,WKUIDelegate,WKScriptMessageHandlerWithReply>
+{
+    struct stat _savedInfo;
+}
+@property(copy) NSString *projectPath;
+@property BOOL savingProject;
+@property BOOL quickSave;
 @property(strong) NSWindow *studioWindow;
 @property(strong) WKWebView *editor;
 @property BOOL dirty;
@@ -28,20 +35,39 @@
     NSString *script = @"(() => {"
         "const visible = el => el && el.getBoundingClientRect().width > 0;"
         "if (!visible(document.querySelector('.play')) || typeof window.macAction !== 'function') return -1;"
+        "if (window.aureyxTestDrop) return visible(document.querySelector('.clip.focused')) && "
+        "document.querySelector('.source-info')?.textContent.includes('48 kHz') ? 39 : -4;"
         "if (document.querySelectorAll('.strip').length !== 9) return -2;"
         "if (!visible(document.querySelector('.clip'))) return -3;"
-        "return document.querySelectorAll('.clip').length; })()";
+        "const count=document.querySelectorAll('.clip').length;"
+        "if(count===38){"
+        "const data=new Uint8Array(96044);"
+        "data.set(Uint8Array.from(atob('UklGRiR3AQBXQVZFZm10IBAAAAABAAEAgLsAAAB3AQACABAAZGF0YQB3AQA='), c=>c.charCodeAt(0)));"
+        "const dt=new DataTransfer();"
+        "dt.items.add(new File([data],'Launch check.wav',{type:'audio/wav'}));"
+        "window.aureyxTestDrop=true;"
+        "document.querySelector('.studio').dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true}));"
+        "}return count; })()";
     [_editor evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
         if (error) {fputs("Unable to inspect the mounted editor.\n", stderr);exit(1);}
         int clips = [result intValue];
         fprintf(stderr,"Launch check %d, clip count or check result %d\n", ++self->_launchAttempts, clips);
-        if (clips == 38) {
-            puts("Aureyx editor ready");
+        if (clips == 39) {
+            puts("Aureyx editor ready, 48 kHz WAV drop passed");
             exit(0);
         }
         if (self->_launchAttempts >= 30) exit(1);
         [self performSelector:@selector(checkEditor) withObject:nil afterDelay:0.2];
     }];
+}
+- (BOOL)projectUnchanged {
+    if (!_projectPath) return NO;
+    struct stat info;
+    if (lstat(_projectPath.fileSystemRepresentation, &info)) return NO;
+    return S_ISREG(info.st_mode) && info.st_dev == _savedInfo.st_dev &&
+        info.st_ino == _savedInfo.st_ino && info.st_size == _savedInfo.st_size &&
+        info.st_mtimespec.tv_sec == _savedInfo.st_mtimespec.tv_sec &&
+        info.st_mtimespec.tv_nsec == _savedInfo.st_mtimespec.tv_nsec;
 }
 - (void)discardTemporary {
     if (_file >= 0) close(_file);
@@ -66,13 +92,24 @@
             [self performSelector:@selector(checkEditor) withObject:nil afterDelay:0.2];
         return;
     }
-    if ([value hasPrefix:@"save:"]) {
+    if ([value isEqualToString:@"forget-project"]) {
+        self.projectPath=nil;
+        reply(@"ok",nil);return;
+    }
+    BOOL again=[value hasPrefix:@"quick:"];
+    if ([value hasPrefix:@"save:"] || again) {
         [self discardTemporary];
-        NSSavePanel *panel = [NSSavePanel savePanel];
-        panel.nameFieldStringValue = [[value substringFromIndex:5] lastPathComponent];
-        panel.canCreateDirectories = YES;
-        if ([panel runModal] != NSModalResponseOK || !panel.URL) {reply(@"cancel",nil);return;}
-        self.destination = panel.URL.path;
+        NSString *name = [[value substringFromIndex:again ? 6 : 5] lastPathComponent];
+        _savingProject=[name hasSuffix:@".aureyx"];
+        _quickSave=again && _savingProject && [self projectUnchanged];
+        if (_quickSave) self.destination=self.projectPath;
+        else {
+            NSSavePanel *panel = [NSSavePanel savePanel];
+            panel.nameFieldStringValue = name;
+            panel.canCreateDirectories = YES;
+            if ([panel runModal] != NSModalResponseOK || !panel.URL) {reply(@"cancel",nil);return;}
+            self.destination = panel.URL.path;
+        }
         NSString *templ = [[_destination stringByDeletingLastPathComponent] stringByAppendingPathComponent:@".aureyx-XXXXXX"];
         char *path = strdup(templ.fileSystemRepresentation);
         if (!path) {reply(nil,@"Not enough memory for the requested export.");return;}
@@ -98,9 +135,16 @@
         reply(@"ok",nil);return;
     }
     if ([value isEqualToString:@"finish"]) {
+        if (_quickSave && ![self projectUnchanged]) {
+            [self discardTemporary];
+            reply(nil,@"The project changed on disk. Save As to keep both versions.");return;
+        }
         int result = close(_file); _file = -1;
         if (result || rename(_tempPath.fileSystemRepresentation,_destination.fileSystemRepresentation)) {
             [self discardTemporary];reply(nil,@"Unable to finish saving. The previous file was preserved.");return;
+        }
+        if (_savingProject) {
+            self.projectPath=lstat(_destination.fileSystemRepresentation, &_savedInfo) ? nil : _destination;
         }
         self.tempPath=nil; self.destination=nil;reply(@"ok",nil);return;
     }
@@ -110,7 +154,8 @@
   initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> * _Nullable))handler {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
     panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
-    panel.canChooseFiles = YES; panel.canChooseDirectories = NO;
+    panel.canChooseFiles = !parameters.allowsDirectories;
+    panel.canChooseDirectories = parameters.allowsDirectories;
     handler([panel runModal] == NSModalResponseOK ? panel.URLs : nil);
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
@@ -163,7 +208,8 @@
     NSMenu *file=[self submenu:@"File" parent:bar];
     [self add:@"New Project" to:file key:@"n" tag:2];
     [self add:@"Open or Import…" to:file key:@"o" tag:3];
-    [self add:@"Save Project…" to:file key:@"s" tag:4];
+    [self add:@"Save Project" to:file key:@"s" tag:4];
+    [self add:@"Save Project As…" to:file key:@"S" tag:18];
     [self add:@"Export…" to:file key:@"e" tag:5];
     [file addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
     NSMenu *edit=[self submenu:@"Edit" parent:bar];
@@ -173,7 +219,8 @@
     [self add:@"Cut" to:edit key:@"x" tag:8];
     [self add:@"Copy" to:edit key:@"c" tag:9];
     [self add:@"Paste" to:edit key:@"v" tag:10];
-    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    [self add:@"Select All" to:edit key:@"a" tag:16];
+    [self add:@"Find Command…" to:edit key:@"f" tag:17];
     NSMenu *menu=[self submenu:@"Studio" parent:bar];
     [self add:@"Arrangement" to:menu key:@"1" tag:11];
     [self add:@"Channel Rack" to:menu key:@"2" tag:12];

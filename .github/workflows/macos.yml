@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/macos.yml', 'mac/Studio.m', 'mac/build-mac.sh']
+    paths: ['.github/workflows/macos.yml', 'mac/**', 'src/**', 'tests/**', 'scripts/bundle.mjs', 'package*.json', 'vite.config.ts']
 
 permissions:
   contents: read
@@ -24,26 +24,25 @@ jobs:
       - name: Check the audio engine and project formats
         run: npm test
       - name: Check and launch the archived app
-        run: |
-          set -eu
-          mkdir -p "$RUNNER_TEMP/launch"
-          ditto -x -k mac/build/Aureyx-Studio-macOS.zip "$RUNNER_TEMP/launch"
-          cd "$RUNNER_TEMP/launch"
-          codesign --verify --strict --verbose=2 'Aureyx Studio.app'
-          lipo 'Aureyx Studio.app/Contents/MacOS/Aureyx' -verify_arch arm64 x86_64
-          python3 - <<'PY'
-          import os, subprocess
-          result = subprocess.run(
-              ["Aureyx Studio.app/Contents/MacOS/Aureyx"],
-              env={**os.environ, "AUREYX_LAUNCH_CHECK": "1"},
-              check=True, timeout=60, stdout=subprocess.PIPE, text=True,
-          )
-          print(result.stdout)
-          assert "Aureyx editor ready" in result.stdout
-          PY
+        run: sh tests/launch-mac.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Aureyx-Studio-macOS
           path: mac/build/Aureyx-Studio-macOS.zip
           if-no-files-found: error
           retention-days: 7
+
+  intel:
+    needs: package
+    runs-on: macos-15-intel
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Aureyx-Studio-macOS
+          path: mac/build
+      - name: Launch the identical archive and check WAV import on Intel
+        run: sh tests/launch-mac.sh

@@ -63,7 +63,22 @@ function Strip({ t, u, i }: { t: Mix; u: Studio; i: number }) {
       </div>
       <div className="strip-end">
         <ToggleMS u={u} t={t} />
-        <span title="Fader level in dB">{db(t.vol)}</span>
+        <button
+          title="Enter fader level in dB"
+          className="fader-value"
+          onClick={() =>
+            u.ask({
+              title: t.name + ' · Level in dB (−90 to +3)',
+              value: t.vol ? db(t.vol) : '-90',
+              done: (v) => {
+                if (!Number.isFinite(Number(v))) return u.toast('Enter a level in decibels')
+                u.editTrack(t.id, { vol: +v <= -90 ? 0 : 10 ** (Math.min(3, +v) / 20) })
+              },
+            })
+          }
+        >
+          {db(t.vol)}
+        </button>
       </div>
     </article>
   )
@@ -208,12 +223,32 @@ function Effects({ u }: { u: Studio }) {
   )
 }
 function Mixer({ u }: { u: Studio }) {
+  const { ref, w } = useSize<HTMLDivElement>()
+  const [offset, scroll] = useState(0)
+  const tracks = u.song.tracks,
+    virtual = tracks.length > 20,
+    column = 78
+  const first = virtual ? Math.max(0, Math.min(tracks.length - 1, Math.floor(offset / column) - 2)) : 0
+  const end = virtual ? Math.min(tracks.length, Math.ceil((offset + w) / column) + 2) : tracks.length
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !virtual) return
+    const i = tracks.findIndex((t) => t.id === u.tr.id)
+    if (i * column < el.scrollLeft || (i + 1) * column > el.scrollLeft + el.clientWidth)
+      el.scrollLeft = Math.max(0, i * column - (el.clientWidth - column) / 2)
+  }, [u.tr.id, virtual])
   return (
     <div className="mixer">
-      <div className="channels">
-        {u.song.tracks.map((t, i) => (
-          <Strip key={t.id} t={t} u={u} i={i} />
+      <div
+        className={'channels' + (virtual ? ' windowed' : '')}
+        ref={ref}
+        onScroll={(e) => scroll(e.currentTarget.scrollLeft)}
+      >
+        {first > 0 && <div style={{ flex: '0 0 ' + first * column + 'px' }} />}
+        {tracks.slice(first, end).map((t, i) => (
+          <Strip key={t.id} t={t} u={u} i={first + i} />
         ))}
+        {end < tracks.length && <div style={{ flex: '0 0 ' + (tracks.length - end) * column + 'px' }} />}
       </div>
       <Strip t={u.song.master} u={u} i={-1} />
       <Effects u={u} />
@@ -384,7 +419,7 @@ function PianoRoll({ u }: { u: Studio }) {
     pick('')
   }
   useEffect(() => {
-    if (!cur || u.modal || u.prompt) return
+    if (!cur || u.modal || u.prompt || u.busy) return
     const handle = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.matches?.('input,select,textarea')) return
       const k = e.key
@@ -709,6 +744,18 @@ function Instrument({ u }: { u: Studio }) {
 function ClipEditor({ u }: { u: Studio }) {
   const c = u.selected
   if (!c) return <div className="empty">Select a clip in the arrangement to edit its timing and level.</div>
+  const source = c.audio ? media.get(c.audio) : undefined
+  const sourceBeats = source ? (source.buffer.duration * u.song.bpm) / 60 / 2 ** ((c.pitch || 0) / 12) : 0
+  function trim() {
+    if (!source || !c) return
+    const { first, last, buffer } = source
+    const unit = sourceBeats / buffer.length
+    const a = Math.max(c.offset, (c.reverse ? buffer.length - last : first) * unit)
+    const b = Math.min(c.offset + c.len, (c.reverse ? buffer.length - first : last) * unit)
+    if (b <= a) return u.toast('No audio above −60 dB in this region')
+    if (a === c.offset && b === c.offset + c.len) return u.toast('No edge silence to trim')
+    u.editClip(c.id, { offset: a, start: c.start + a - c.offset, len: b - a })
+  }
   const range = (
     name: string,
     key: 'start' | 'len' | 'pitch' | 'gain' | 'fadeIn' | 'fadeOut',
@@ -732,13 +779,29 @@ function ClipEditor({ u }: { u: Studio }) {
         <h3>{c.name || u.pat.name}</h3>
         <div className="clipwave">
           {c.audio ? (
-            <Wave id={c.audio} reverse={c.reverse} />
+            <Wave
+              id={c.audio}
+              width={330}
+              reverse={c.reverse}
+              from={sourceBeats ? c.offset / sourceBeats : 0}
+              to={sourceBeats ? (c.offset + c.len) / sourceBeats : 1}
+            />
           ) : (
             <button className="btn" onClick={() => u.setDock('Piano roll')}>
               Edit notes
             </button>
           )}
         </div>
+        {source && (
+          <div className="source-info">
+            {((c.len * 60) / u.song.bpm).toFixed(2)}s · {source.buffer.sampleRate / 1000} kHz ·{' '}
+            {source.buffer.numberOfChannels === 1
+              ? 'Mono'
+              : source.buffer.numberOfChannels === 2
+                ? 'Stereo'
+                : source.buffer.numberOfChannels + ' ch'}
+          </div>
+        )}
         <div className="subbar">
           <button className="textbtn" onClick={() => u.editClip(c.id, { muted: !c.muted })}>
             {c.muted ? 'Unmute' : 'Mute'}
@@ -764,12 +827,37 @@ function ClipEditor({ u }: { u: Studio }) {
         {range('Start (beats)', 'start', 0, Math.max(64, c.start + c.len), u.snap)}
         {range('Length', 'len', 0.0625, Math.max(c.len, 32), u.snap)}
         {range('Pitch (st)', 'pitch', -24, 24, 1)}
-        {range('Gain', 'gain', 0, 2, 0.01, 1)}
+        {range('Gain', 'gain', 0, Math.max(2, c.gain ?? 1), 0.01, 1)}
       </div>
       {c.audio && (
         <div>
           {range('Fade in', 'fadeIn', 0, c.len / 2, 0.05)}
           {range('Fade out', 'fadeOut', 0, c.len / 2, 0.05)}
+          {source && (
+            <>
+              <div className="source-info">Source peak · {db(source.peak)} dBFS</div>
+              <div className="source-tools">
+                <button onClick={trim} title="Trim outer silence below −60 dBFS and keep sync">
+                  Trim silence
+                </button>
+                <button
+                  disabled={!source.peak}
+                  onClick={() => u.editClip(c.id, { gain: Math.min(16, 10 ** (-1 / 20) / source.peak) })}
+                  title="Set clip gain for a −1 dB source peak, up to +24 dB"
+                >
+                  Normalize
+                </button>
+                <button
+                  onClick={() =>
+                    u.editClip(c.id, { gain: 1, pitch: 0, reverse: false, fadeIn: 0, fadeOut: 0 })
+                  }
+                  title="Reset gain, pitch, fades and reverse"
+                >
+                  Reset
+                </button>
+              </div>
+            </>
+          )}
           {c.audio.startsWith('missing:') && (
             <button className="btn" onClick={() => u.files({ assign: true, track: u.tr.id })}>
               Relink sample

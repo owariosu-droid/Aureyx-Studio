@@ -41,7 +41,7 @@ export async function readSave(page) {
   assert(chunks.length && chunks.every((b) => b.length <= 384 * 1024))
   assert(!calls.includes('abort'))
   return {
-    name: calls.find((m) => m.startsWith('save:')).slice(5),
+    name: calls.find((m) => /^(save|quick):/.test(m)).replace(/^[^:]+:/, ''),
     mimeType: 'application/octet-stream',
     buffer: Buffer.concat(chunks),
   }

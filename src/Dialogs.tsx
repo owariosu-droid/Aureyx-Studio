@@ -13,10 +13,20 @@ import { type Studio, themes } from './studio'
 import { type RenderOptions } from './io'
 import { Dialog } from './ui'
 import { palette, endOf, sounds } from './model'
-import { preview } from './engine'
+import { preview, media } from './engine'
+import { formatSize } from './media'
+import { mediaUsage } from './importAudio'
 import { Recorder } from './Recorder'
+import { QueueDialog, Issues, Commands } from './Workflow'
 import { Mark } from './Header'
 const keys = [
+  ['Find command or track', '⌘F'],
+  ['Select multiple clips', 'Shift + click / drag empty lane'],
+  ['Select all clips', '⌘A'],
+  ['Loop selected clips', '⌘L'],
+  ['Mute selected clips', '⌘U'],
+  ['Fit project / selection', '⌘0 / ⌘G'],
+  ['Nudge clips by grid / bar', '← → / Shift + ← →'],
   ['Play / pause', 'Space'],
   ['Stop and rewind', 'Enter'],
   ['Seek to start / end', 'Home / End'],
@@ -26,6 +36,7 @@ const keys = [
   ['Octave down / up', 'Z / X'],
   ['Select · Draw · Split · Erase', '1 · 2 · 3 · 4'],
   ['New project', '⌘N'],
+  ['Save project as', '⇧⌘S'],
   ['Open / save', '⌘O / ⌘S'],
   ['Export', '⌘E'],
   ['Undo / redo', '⌘Z / ⇧⌘Z'],
@@ -66,12 +77,10 @@ export function Context({ u }: { u: Studio }) {
                 done: (name) => u.editClip(u.selected!.id, { name }),
               }),
           ],
+          ['Loop selection', u.loopSelection],
           ['Duplicate', () => u.copyClip()],
           ['Split at playhead', u.splitHere],
-          [
-            u.selected?.muted ? 'Unmute' : 'Mute',
-            () => u.editClip(u.selected!.id, { muted: !u.selected?.muted }),
-          ],
+          [u.selected?.muted ? 'Unmute' : 'Mute', u.muteClips],
           u.selected?.audio
             ? ['Reverse audio', () => u.editClip(u.selected!.id, { reverse: !u.selected!.reverse })]
             : ['Make pattern unique', u.unique],
@@ -212,6 +221,10 @@ function Settings({ u }: { u: Studio }) {
         <input type="checkbox" checked={u.eco} onChange={(e) => u.ecoMode(e.target.checked)} />
       </label>
       <p>Reduces cursor and meter updates to about 15 frames per second. Audio quality stays the same.</p>
+      <label className="line">
+        Follow playhead
+        <input type="checkbox" checked={u.follow} onChange={u.toggleFollow} />
+      </label>
       <h4>Session</h4>
       <label className="line">
         Time signature
@@ -353,14 +366,51 @@ function Loop({ u }: { u: Studio }) {
     </Dialog>
   )
 }
+function ProjectAudio({ u }: { u: Studio }) {
+  const used = mediaUsage(u.song)
+  let count = 0,
+    bytes = 0,
+    decoded = 0
+  for (const [id, m] of media) {
+    if (used.has(id)) {
+      count++
+      bytes += m.bytes.size
+    }
+    decoded += m.buffer.length * m.buffer.numberOfChannels * 4
+  }
+  if (!media.size) return null
+  return (
+    <div className="audio-stats">
+      <div>
+        Sources<b>{count}</b>
+      </div>
+      <div>
+        Embedded<b>{formatSize(bytes)}</b>
+      </div>
+      <div title="Estimated float samples in the media pool including undo history. Excludes effects, reverse cache and application memory.">
+        Decoded audio<b>{formatSize(decoded)}</b>
+      </div>
+    </div>
+  )
+}
 export function Dialogs({ u }: { u: Studio }) {
   const close = () => u.open('')
   if (u.busy)
     return (
       <div className="veil">
-        <div className="dialog loading">
-          <i />
-          {u.busy}
+        <div className="dialog loading" role="status">
+          <div>
+            <i />
+            <span>{u.busy}</span>
+          </div>
+          {u.cancellable && (
+            <>
+              <progress max={1} value={u.progress || undefined} />
+              <button className="btn" onClick={u.cancelImport}>
+                Cancel
+              </button>
+            </>
+          )}
         </div>
       </div>
     )
@@ -387,6 +437,12 @@ export function Dialogs({ u }: { u: Studio }) {
       </Dialog>
     )
   switch (u.modal) {
+    case 'queue':
+      return u.queue ? <QueueDialog u={u} /> : null
+    case 'commands':
+      return <Commands u={u} />
+    case 'issues':
+      return u.batch ? <Issues u={u} /> : null
     case 'record':
       return <Recorder u={u} />
     case 'settings':
@@ -406,7 +462,7 @@ export function Dialogs({ u }: { u: Studio }) {
             className="btn stretch"
             onClick={() => {
               close()
-              u.saveProject()
+              u.saveAndContinue()
             }}
           >
             Save a copy
@@ -427,7 +483,7 @@ export function Dialogs({ u }: { u: Studio }) {
         <Dialog title="Import into Aureyx" u={u}>
           <button className="drop" onClick={() => u.files()}>
             <Upload size={29} />
-            <b>Drop files here or browse</b>
+            <b>Drop files or folders here</b>
             <span>Files stay on your device</span>
           </button>
           <h4>Projects</h4>
@@ -437,13 +493,19 @@ export function Dialogs({ u }: { u: Studio }) {
           </p>
           <h4>Audio & presets</h4>
           <p>
-            Drop WAV, MP3 or other supported audio on the playlist. Vital .vital and Serum .fxp or
-            .SerumPreset files load as approximations on the selected track.
+            Drop WAV, AIFF, MP3, FLAC, M4A, other audio or a stems ZIP. Stack tracks or arrange clips end to
+            end. Vital .vital and Serum .fxp or .SerumPreset files load as approximations on the selected
+            track.
           </p>
-          <button className="btn primary stretch" onClick={() => u.files()}>
-            <FolderOpen />
-            Choose files
-          </button>
+          <div className="choose-files">
+            <button className="btn" onClick={() => u.files({}, true)}>
+              <FolderInput /> Audio folder
+            </button>
+            <button className="btn primary" onClick={() => u.files()}>
+              <FolderOpen />
+              Choose files
+            </button>
+          </div>
         </Dialog>
       )
     case 'report':
@@ -454,6 +516,7 @@ export function Dialogs({ u }: { u: Studio }) {
             {u.song.tracks.length} tracks · {u.song.patterns.length} patterns · {u.song.clips.length} clips ·{' '}
             {((endOf(u.song) * 60) / u.song.bpm).toFixed(1)} seconds
           </p>
+          <ProjectAudio u={u} />
           {u.song.report?.map((line, i) => (
             <p key={i}>{line}</p>
           ))}
@@ -471,7 +534,7 @@ export function Dialogs({ u }: { u: Studio }) {
                     </button>
                   ))}
               </div>
-              <button className="btn stretch" onClick={() => u.files()}>
+              <button className="btn stretch" onClick={() => u.files({ relink: true })}>
                 Relink files by name
               </button>
             </>
@@ -492,7 +555,7 @@ export function Dialogs({ u }: { u: Studio }) {
               </div>
             ))}
           </div>
-          <p>Use Ctrl in place of ⌘ on other platforms. Some Mac keyboards require Fn for function keys.</p>
+          <p>Some Mac keyboards require Fn for function keys. Press ⌘F to search every menu.</p>
         </Dialog>
       )
     case 'help':
@@ -529,8 +592,8 @@ export function Dialogs({ u }: { u: Studio }) {
             Aureyx Studio
           </div>
           <p>
-            Version 0.1 · Noncommercial preview. An independent music workstation. FL Studio, Vital and Serum
-            belong to their respective owners. Plug-in binaries are not included or hosted.
+            Version 0.2.0 · Noncommercial preview. An independent music workstation. FL Studio, Vital and
+            Serum belong to their respective owners. Plug-in binaries are not included or hosted.
           </p>
           <button className="btn stretch" onClick={() => u.open('help')}>
             Getting started
