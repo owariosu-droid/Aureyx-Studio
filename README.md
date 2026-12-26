@@ -1,10 +1,17 @@
 # Aureyx Studio
 
-[**Download Aureyx Studio for Mac**](https://github.com/owariosu-droid/Aureyx-Studio/releases/download/v0.1.0/Aureyx-Studio-macOS.zip) · [Release notes](https://github.com/owariosu-droid/Aureyx-Studio/releases/tag/v0.1.0) · [Quick start](QUICKSTART.md)
+[**Download Aureyx Studio for Mac**](https://github.com/owariosu-droid/Aureyx-Studio/releases/download/v0.2.0/Aureyx-Studio-macOS.zip) · [Release notes](https://github.com/owariosu-droid/Aureyx-Studio/releases/tag/v0.2.0) · [Quick start](QUICKSTART.md)
 
 Aureyx Studio is a noncommercial digital audio workstation for Intel and Apple Silicon Macs. Arrange audio, program patterns, record takes and mix a song in one window. The Mac app includes its own editor and sounds. It runs offline using AppKit and the system WebKit framework. You can run the app without a browser, web server or Node.js.
 
 ![The Nocturne demo in Aureyx Studio with the arrangement, sound library and mixer open](docs/Aureyx-Studio.png)
+
+## New in 0.2.0
+
+- Drop an audio folder or a ZIP of stems into the arrangement. Stack files at a single beat or put them end to end. Sort, reorder, remove and cancel before committing the batch.
+- Press **⌘F** to find a command, track or marker. Shift-click or drag across the grid to select clips, then move, duplicate, split, mute or loop them together.
+- Check both channels of a waveform, trim edge silence, normalize clip gain and enter precise mixer levels. **⌘S** reuses a project destination after the first save. **⇧⌘S** opens Save As.
+- The mixer and playlist draw the visible region plus a small margin. Playback looks up notes in the upcoming time window. Matching audio files share one decoded buffer.
 
 ## Install the Mac app
 
@@ -13,7 +20,7 @@ Aureyx Studio is a noncommercial digital audio workstation for Intel and Apple S
 3. This preview is signed ad hoc and has no Apple notarization. If macOS blocks it and you trust the download, go to **System Settings → Privacy & Security → Open Anyway**. Older Macs have this option in **System Preferences → Security & Privacy → General**.
 4. Press **Space** to play the eight-track *Nocturne* demo. Use **⌘N** to start a project, **⌘O** to import and **⌘S** to save a portable `.aureyx` file.
 
-[The release build](https://github.com/owariosu-droid/Aureyx-Studio/actions/runs/50692011999) passed a launch test on macOS 15 with Apple Silicon. Both executable architectures passed validation. Launch on Intel and performance on older hardware are untested.
+[Mac release checks](https://github.com/owariosu-droid/Aureyx-Studio/actions/runs/51932843430) passed on Intel with macOS 15 and Apple Silicon with macOS 26. Both runners checked the signature, launched the same ZIP, verified the transport, mixer and demo arrangement, and imported a 48 kHz WAV through a simulated drop.
 
 The app targets macOS 11 or later. Install the latest system WebKit updates available for your Mac. On older hardware, enable **Low-power metering** and use shorter render selections.
 
@@ -41,9 +48,10 @@ The alternative Linux cross-build uses mac/Studio.m with Zig 0.14.1, the minimal
 
 ## Checks
 
-The [Mac build workflow](https://github.com/owariosu-droid/Aureyx-Studio/actions/workflows/macos.yml) is also available from **Actions → Build and check the Mac app → Run workflow**. It builds a ZIP, extracts it, checks the bundle signature and both architectures, and launches the packaged app to verify the mixer, clips and transport. It uploads the tested ZIP as a temporary artifact. The permanent public download is under **Releases**.
+The [Mac build workflow](https://github.com/owariosu-droid/Aureyx-Studio/actions/workflows/macos.yml) is also available from **Actions → Build and check the Mac app → Run workflow**. It builds a ZIP, extracts it, checks the bundle signature and both architectures, and launches the packaged app to verify the mixer, clips, transport and audio import. The Intel job downloads the same ZIP from the Apple Silicon build. It uploads the tested ZIP as a temporary artifact. The permanent public download is under **Releases**.
 
-- `npm test` covers clip slicing, note timing, envelopes, generated audio, invalid files and synthetic Vital conversion.
+- `npm test` checks PCM sample values, stereo waveform analysis, duplicate detection, synchronized placement, range scheduling, clip slicing, envelopes, invalid files and preset translation.
+- After `npm run build`, run `npm run test:desktop` for command search, clip selection, batch import, cancellation, saving and the 128-track session check. These tests use the same engine settings as the smoke tests below.
 - `npm run smoke` tests the compiled editor in an isolated Chromium process with a simulated Mac file bridge. Run `npm run build` first. Set CHROME to the executable path if necessary. Set WEBKIT to a Playwright-compatible WebKit executable to test the file-based editor. `node tests/record.mjs` uses a synthetic microphone. After packaging the app, `node tests/bridge.mjs` checks the bundled editor and verifies each save chunk.
 - For the additional file tests, point FIXTURES to a directory containing the test files below. They are not redistributed.
 - `python3 scripts/verify-mac.py` validates both executable slices, ad-hoc code page digests, Info.plist, requirements and sealed resources of the cross-build. The ad-hoc build has no Developer ID certificate. The rcodesign CMS verifier reports an empty CMS signature in this mode. Only macOS can validate system launch policy.
@@ -60,6 +68,10 @@ The [Mac build workflow](https://github.com/owariosu-droid/Aureyx-Studio/actions
 | test.fxp | [Serum 1 fixture](https://github.com/iamkhalid2/serum-to-vital/blob/HEAD/DebugPresets/crafted/serum1/s1%20baseline%20level.fxp) |
 | Temp.SerumPreset | [Serum 2 fixture](https://github.com/CharlesBT/node-serum2-preset-packager/blob/main/test/decode/temp1.SerumPreset) |
 | actual.vital | [Qub1t, ba.001](https://github.com/jpriebe/qub1t-vital-presets/blob/HEAD/Presets/vol2/ba.001.vital) |
+
+### Large session check
+
+At 1280 × 800, the same synthetic 128-track project with 4,096 clips mounted 129 mixer strips, 130 meter views and 6,863 document elements in 0.1.0. Version 0.2.0 mounted 13 strips, 14 meter views and 2,644 elements. The test also scrolls to track 128 and resizes to 880 × 580. These are interface counts from a local editor test. CPU load, audio latency and total application memory depend on the Mac, effects and project media.
 
 ### Design notes
 
