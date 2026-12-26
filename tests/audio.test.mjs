@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { waveHeader, unpackPCM, analyse, sameAudio } from '../src/media.ts'
+import { pcmHeader, waveHeader, unpackPCM, analyse, sameAudio } from '../src/media.ts'
 import { demo, clip, note, blank } from '../src/model.ts'
 import { score, events } from '../src/events.ts'
 import { placeAudio } from '../src/importAudio.ts'
@@ -123,5 +123,43 @@ test('stack and sequence use a fixed anchor and relinks leave the playhead untou
     assert.equal(clips[0].start, 8)
     assert.equal(clips[1].start, mode === 'stack' ? 8 : 8 + 128 / 60)
     assert.equal(clips[1].track === lane.id, mode === 'sequence')
+  }
+})
+
+test('AIFF and CAF signed big-endian PCM with exact 44.1 kHz frame counts', () => {
+  const aiff = Buffer.alloc(60)
+  aiff.write('FORM')
+  aiff.writeUInt32BE(52, 4)
+  aiff.write('AIFFCOMM', 8)
+  aiff.writeUInt32BE(18, 16)
+  aiff.writeUInt16BE(1, 20)
+  aiff.writeUInt32BE(2, 22)
+  aiff.writeUInt16BE(24, 26)
+  aiff.writeUInt16BE(0x400e, 28)
+  aiff.writeUInt16BE(0xac44, 30)
+  aiff.write('SSND', 38)
+  aiff.writeUInt32BE(14, 42)
+  const caf = Buffer.alloc(74)
+  caf.write('caff')
+  caf.writeUInt16BE(1, 4)
+  caf.write('desc', 8)
+  caf.writeUInt32BE(32, 16)
+  caf.writeDoubleBE(44100, 20)
+  caf.write('lpcm', 28)
+  caf.writeUInt32BE(3, 36)
+  caf.writeUInt32BE(1, 40)
+  caf.writeUInt32BE(1, 44)
+  caf.writeUInt32BE(24, 48)
+  caf.write('data', 52)
+  caf.writeUInt32BE(10, 60)
+  for (const f of [aiff, caf]) {
+    f.writeIntBE(-4194304, f.length - 6, 3)
+    f.writeIntBE(2097152, f.length - 3, 3)
+    const info = pcmHeader(f.buffer, f.length)
+    assert.equal(info.rate, 44100)
+    assert.equal(info.frames, 2)
+    const data = new Float32Array(2)
+    unpackPCM(new DataView(f.buffer, info.a), info, [data], 0)
+    assert.deepEqual([...data], [-0.5, 0.25])
   }
 })

@@ -1,4 +1,4 @@
-// PCM WAV stays at the source sample rate. Other formats use the system decoder.
+// Linear PCM stays at the source sample rate. Other formats use the system decoder.
 export const audioExt = /\.(wav|wave|bwf|mp3|mp2|m4a|flac|ogg|oga|opus|aac|aiff?|aifc|caf|webm|mp4)$/i
 export const isAudio = (f: File) => audioExt.test(f.name) || /^audio\/(?!.*midi)/i.test(f.type)
 export const formatSize = (bytes: number) =>
@@ -42,6 +42,135 @@ export async function sameAudio(a: Blob, b: Blob, signal?: AbortSignal) {
 
 const fourCC = (d: DataView, i: number) =>
   String.fromCharCode(d.getUint8(i), d.getUint8(i + 1), d.getUint8(i + 2), d.getUint8(i + 3))
+type PCM = {
+  a: number
+  frames: number
+  rate: number
+  channels: number
+  stride: number
+  bits: number
+  float: boolean
+  little: boolean
+  unsigned8: boolean
+}
+function validate(f: PCM, total: number) {
+  if (
+    !Number.isFinite(f.rate) ||
+    f.rate < 8000 ||
+    f.rate > 96000 ||
+    f.channels < 1 ||
+    f.channels > 32 ||
+    !(f.float ? [32, 64] : [8, 16, 24, 32]).includes(f.bits) ||
+    f.stride !== (f.channels * f.bits) / 8
+  )
+    return
+  if (!Number.isInteger(f.frames) || f.frames <= 0 || f.a + f.frames * f.stride > total)
+    throw Error('Incomplete PCM data. Export a fresh copy.')
+  return f
+}
+// AIFF rates use a big-endian 80-bit extended float, including the explicit leading bit.
+function interchange(v: DataView, total: number) {
+  const type = fourCC(v, 8)
+  if (type !== 'AIFF' && type !== 'AIFC') return
+  let channels = 0,
+    frames = 0,
+    rate = 0,
+    bits = 0,
+    codec = 'NONE'
+  for (let i = 12; i + 8 <= v.byteLength;) {
+    const id = fourCC(v, i),
+      size = v.getUint32(i + 4),
+      a = i + 8
+    if (id === 'COMM' && size >= 18 && a + 18 <= v.byteLength) {
+      channels = v.getUint16(a)
+      frames = v.getUint32(a + 2)
+      bits = v.getUint16(a + 6)
+      const exponent = v.getUint16(a + 8)
+      const significand = v.getUint32(a + 10) + v.getUint32(a + 14) / 2 ** 32
+      rate = Math.round(significand * 2 ** (exponent - 16383 - 31))
+      if (type === 'AIFC') {
+        if (size < 22 || a + 22 > v.byteLength) return
+        codec = fourCC(v, a + 18).toUpperCase()
+        if (!['NONE', 'SOWT', 'TWOS', 'FL32', 'FL64'].includes(codec)) return
+      }
+    }
+    if (id === 'SSND' && size >= 8 && a + 8 <= v.byteLength && channels) {
+      const data = a + 8 + v.getUint32(a)
+      const stride = channels * (bits / 8)
+      if (data + stride * frames > a + size) throw Error('Incomplete AIFF audio data.')
+      return validate(
+        {
+          a: data,
+          frames,
+          rate,
+          channels,
+          bits,
+          stride,
+          float: codec.startsWith('FL'),
+          little: codec === 'SOWT',
+          unsigned8: false,
+        },
+        total,
+      )
+    }
+    i = a + size + (size % 2)
+  }
+}
+// CAF chunk sizes are signed 64-bit. A final data chunk may extend to EOF.
+function coreAudio(v: DataView, total: number) {
+  if (v.getUint16(4) !== 1) return
+  let rate = 0,
+    stride = 0,
+    channels = 0,
+    bits = 0,
+    flags = 0
+  for (let i = 8; i + 12 <= v.byteLength;) {
+    const id = fourCC(v, i),
+      hi = v.getInt32(i + 4),
+      lo = v.getUint32(i + 8),
+      a = i + 12
+    const size = hi === -1 && lo === 0xffffffff && id === 'data' ? total - a : hi * 4294967296 + lo
+    if (size < 0 || size > total - a) throw Error('Incomplete CAF audio data.')
+    if (id === 'desc' && size === 32 && a + 32 <= v.byteLength) {
+      if (fourCC(v, a + 8) !== 'lpcm' || v.getUint32(a + 20) !== 1) return
+      rate = v.getFloat64(a)
+      flags = v.getUint32(a + 12)
+      stride = v.getUint32(a + 16)
+      channels = v.getUint32(a + 24)
+      bits = v.getUint32(a + 28)
+    }
+    if (id === 'data' && stride && size >= 4) {
+      return validate(
+        {
+          a: a + 4,
+          frames: (size - 4) / stride,
+          rate,
+          channels,
+          stride,
+          bits,
+          float: !!(flags & 1),
+          little: !!(flags & 2),
+          unsigned8: false,
+        },
+        total,
+      )
+    }
+    i = a + size
+  }
+}
+export function pcmHeader(data: ArrayBuffer, total: number) {
+  if (data.byteLength < 12) return
+  const view = new DataView(data)
+  switch (fourCC(view, 0)) {
+    case 'FORM':
+      return interchange(view, total)
+    case 'caff':
+      return coreAudio(view, total)
+    case 'RIFF':
+      return waveHeader(data, total)
+  }
+}
+
 export function waveHeader(header: ArrayBuffer, total: number) {
   const v = new DataView(header)
   if (header.byteLength < 12 || fourCC(v, 0) !== 'RIFF' || fourCC(v, 8) !== 'WAVE') return
@@ -73,33 +202,42 @@ export function waveHeader(header: ArrayBuffer, total: number) {
         !(code === 1 ? [8, 16, 24, 32] : [32, 64]).includes(bits)
       )
         return
-      return { a, frames: size / stride, rate, channels, stride, bits, float: code === 3 }
+      return validate(
+        {
+          a,
+          frames: size / stride,
+          rate,
+          channels,
+          stride,
+          bits,
+          float: code === 3,
+          little: true,
+          unsigned8: true,
+        },
+        total,
+      )
     }
     i = a + size + (size % 2)
   }
 }
-export function unpackPCM(
-  v: DataView,
-  format: NonNullable<ReturnType<typeof waveHeader>>,
-  arrays: Float32Array[],
-  start: number,
-) {
-  const { bits, float, stride, channels } = format
+export function unpackPCM(v: DataView, format: PCM, arrays: Float32Array[], start: number) {
+  const { bits, float, stride, channels, little, unsigned8 } = format
   const frames = v.byteLength / stride
   for (let ch = 0; ch < channels; ch++) {
     const dst = arrays[ch]
     for (let i = 0, off = (ch * bits) / 8; i < frames; i++, off += stride) {
       const s = float
         ? bits === 32
-          ? v.getFloat32(off, true)
-          : v.getFloat64(off, true)
+          ? v.getFloat32(off, little)
+          : v.getFloat64(off, little)
         : bits === 16
-          ? v.getInt16(off, true) / 32768
+          ? v.getInt16(off, little) / 32768
           : bits === 24
-            ? ((v.getInt16(off + 1, true) << 8) | v.getUint8(off)) / 8388608
+            ? ((v.getInt16(off + (little ? 1 : 0), little) << 8) | v.getUint8(off + (little ? 0 : 2))) /
+              8388608
             : bits === 32
-              ? v.getInt32(off, true) / 2147483648
-              : (v.getUint8(off) - 128) / 128
+              ? v.getInt32(off, little) / 2147483648
+              : (unsigned8 ? v.getUint8(off) - 128 : v.getInt8(off)) / 128
       dst[start + i] = Number.isFinite(s) ? s : 0
     }
   }
@@ -147,7 +285,7 @@ export async function readAudio(
   if (!bytes.size) throw Error('The file is empty.')
   if (bytes.size > mediaLimit) throw Error('Exceeds the 510 MB project media limit. Split the file first.')
   checkAbort(signal)
-  const header = waveHeader(await bytes.slice(0, 65536).arrayBuffer(), bytes.size)
+  const header = pcmHeader(await bytes.slice(0, 65536).arrayBuffer(), bytes.size)
   let buffer: AudioBuffer
   if (header) {
     const { a, frames, channels, rate, stride } = header
